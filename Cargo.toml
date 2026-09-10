@@ -8,7 +8,7 @@ categories = ["network-programming", "os", "api-bindings"]
 documentation = "https://docs.rs/ifaddrsx"
 license = "MIT"
 readme = "README.md"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 
 [lib]
@@ -29,6 +29,3 @@ winapi = { version = "0.3", features = [
     "ws2def",
     "ws2ipdef",
 ] }
-
-[target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["net"] }
