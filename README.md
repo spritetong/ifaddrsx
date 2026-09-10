@@ -39,7 +39,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-ifaddrsx = "0.3"
+ifaddrsx = "0.4"
 ```
 
 Or via `cargo`:
@@ -114,14 +114,15 @@ fn main() -> std::io::Result<()> {
 According to RFC 4291, standard SLAAC generates an Interface Identifier from the MAC address. You can verify and extract the original MAC:
 
 ```rust
-use ifaddrsx::{is_eui64_slaac, mac_from_eui64_slaac, eui64_slaac_from_mac};
+use ifaddrsx::Ipv6AddrExt;
 use std::net::Ipv6Addr;
 
 fn main() {
     let ip: Ipv6Addr = "fe80::21a:2bff:fe3c:4d5e".parse().unwrap();
 
-    if is_eui64_slaac(&ip) {
-        let mac = mac_from_eui64_slaac(&ip).unwrap();
+    // Use extension trait methods directly on Ipv6Addr:
+    if ip.is_eui64_slaac() {
+        let mac = ip.mac_from_eui64_slaac().unwrap();
         println!(
             "Reconstructed MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
@@ -131,7 +132,7 @@ fn main() {
     // You can also synthesize a SLAAC IPv6 from a /64 prefix and a MAC:
     let mac = [0x00, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e];
     let prefix: Ipv6Addr = "2001:db8:1234:5678::".parse().unwrap();
-    let slaac_ip = eui64_slaac_from_mac(&prefix, &mac);
+    let slaac_ip = Ipv6Addr::from_mac_slaac(&prefix, &mac);
     assert_eq!(slaac_ip, "2001:db8:1234:5678:21a:2bff:fe3c:4d5e".parse::<Ipv6Addr>().unwrap());
 }
 ```
@@ -185,6 +186,8 @@ pub struct Interface {
 - `ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over assigned IPv6 addresses.
 - `global_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over publicly routable IPv6 addresses (`2000::/3`).
 - `link_local_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over Link-Local IPv6 addresses (`fe80::/10`).
+- `temporary_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over likely temporary IPv6 addresses (RFC 4941 / RFC 8981).
+- `cgnat_ipv4_addrs(&self) -> impl Iterator<Item = Ipv4Addr>`: Iterator over Carrier-Grade NAT IPv4 addresses (`100.64.0.0/10`, RFC 6598).
 
 ### `IfFlags` Bitflags
 
@@ -200,19 +203,28 @@ pub struct Interface {
 | `IfFlags::TUN` | TUN device (L3 tunnel, no Ethernet header). |
 | `IfFlags::TAP` | TAP device (L2 Ethernet tunnel). |
 
-### IPv6 Utility Functions
+### IP Extension Traits
 
-| Function | Description |
-| --- | --- |
-| `is_eui64_slaac(&Ipv6Addr) -> bool` | Returns `true` if Interface ID contains `0xFF, 0xFE` (RFC 4291). |
-| `mac_from_eui64_slaac(&Ipv6Addr) -> Option<[u8; 6]>` | Reconstructs the 48-bit MAC address from an EUI-64 SLAAC address. |
-| `eui64_slaac_from_mac(&Ipv6Addr, &[u8; 6]) -> Ipv6Addr` | Synthesizes an EUI-64 SLAAC address from a `/64` prefix and MAC. |
-| `is_link_local_ipv6(&Ipv6Addr) -> bool` | Checks if the address is Link-Local (`fe80::/10`, RFC 4291). |
-| `is_unique_local_ipv6(&Ipv6Addr) -> bool` | Checks if the address is a Unique Local Address (ULA, `fc00::/7`, RFC 4193). |
-| `is_global_unicast_ipv6(&Ipv6Addr) -> bool` | Checks if the address is a Global Unicast Address (`2000::/3`, RFC 3587). |
-| `is_documentation_ipv6(&Ipv6Addr) -> bool` | Checks if the address is reserved for documentation (`2001:db8::/32`, RFC 3849). |
-| `to_6to4_ipv4(&Ipv6Addr) -> Option<Ipv4Addr>` | Extracts the embedded public IPv4 address from a 6to4 address (`2002::/16`). |
-| `teredo_client_info(&Ipv6Addr) -> Option<(Ipv4Addr, u16)>` | Extracts the client mapped IPv4 and UDP port from a Teredo address (`2001:0::/32`). |
+All IP classification and transition utilities are provided as extension methods on `Ipv4Addr` and `Ipv6Addr` via the `Ipv4AddrExt` and `Ipv6AddrExt` traits:
+
+```rust
+use ifaddrsx::{Ipv4AddrExt, Ipv6AddrExt};
+```
+
+| Method | Trait / Target | Description |
+| --- | --- | --- |
+| `is_cgnat(&self)` | `Ipv4AddrExt` | Checks if IPv4 address is in CGNAT Shared Address Space (`100.64.0.0/10`, RFC 6598). |
+| `to_6to4_ipv6(&self)` | `Ipv4AddrExt` | Synthesizes a 6to4 transition address (`2002::/16`, RFC 3056) from this IPv4 address. |
+| `is_eui64_slaac(&self)` | `Ipv6AddrExt` | Returns `true` if Interface ID contains `0xFF, 0xFE` (RFC 4291). |
+| `mac_from_eui64_slaac(&self)` | `Ipv6AddrExt` | Reconstructs the 48-bit MAC address from an EUI-64 SLAAC address. |
+| `from_mac_slaac(prefix, mac)` | `Ipv6AddrExt` | Synthesizes an EUI-64 SLAAC address from a `/64` prefix and MAC. |
+| `is_rfc4941_temporary(&self)` | `Ipv6AddrExt` | Returns whether the address is likely a temporary address (RFC 4941 / RFC 8981). |
+| `is_link_local_ipv6(&self)` | `Ipv6AddrExt` | Checks if the address is Link-Local (`fe80::/10`, RFC 4291). |
+| `is_unique_local_ipv6(&self)` | `Ipv6AddrExt` | Checks if the address is a Unique Local Address (ULA, `fc00::/7`, RFC 4193). |
+| `is_global_unicast_ipv6(&self)` | `Ipv6AddrExt` | Checks if the address is a Global Unicast Address (`2000::/3`, RFC 3587). |
+| `is_documentation_ipv6(&self)` | `Ipv6AddrExt` | Checks if the address is reserved for documentation (`2001:db8::/32`, RFC 3849). |
+| `to_6to4_ipv4(&self)` | `Ipv6AddrExt` | Extracts the embedded public IPv4 address from a 6to4 address (`2002::/16`). |
+| `teredo_client_info(&self)` | `Ipv6AddrExt` | Extracts client mapped IPv4 and UDP port from a Teredo address (`2001:0::/32`). |
 
 ---
 

@@ -8,7 +8,7 @@ categories = ["network-programming", "os", "api-bindings"]
 documentation = "https://docs.rs/ifaddrsx"
 license = "MIT"
 readme = "README.md"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 
 [lib]
