@@ -1,3 +1,9 @@
+// Copyright 2022-2026 Sprite Tong (<spritetong@gmail.com>)
+//
+// Licensed under the MIT License.
+// <https://github.com/spritetong/ifaddrsx>
+// SPDX-License-Identifier: MIT
+
 use ipnetwork::IpNetwork;
 use libc::{c_char, wchar_t};
 use std::ffi::CStr;
@@ -5,6 +11,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use winapi::shared::ifdef::IfOperStatusUp;
 use winapi::shared::ipifcons::*;
+use winapi::shared::nldef::{
+    IpDadStateDeprecated, IpDadStateDuplicate, IpDadStatePreferred, IpDadStateTentative,
+    IpSuffixOriginDhcp, IpSuffixOriginManual, IpSuffixOriginRandom,
+};
 use winapi::shared::ntdef::ULONG;
 use winapi::shared::winerror::*;
 use winapi::shared::ws2def::{AF_INET, AF_INET6, SOCKADDR_IN};
@@ -12,7 +22,7 @@ use winapi::shared::ws2ipdef::SOCKADDR_IN6_LH;
 use winapi::um::iphlpapi::*;
 use winapi::um::iptypes::*;
 
-use crate::{IfFlags, Interface};
+use crate::{AddrFlags, DadState, IfAddr, IfFlags, Interface};
 
 fn cstr_to_string(cstr: *const c_char) -> String {
     unsafe { CStr::from_ptr(cstr).to_string_lossy().into() }
@@ -51,6 +61,7 @@ fn get_adapter_addresses() -> std::io::Result<Vec<u8>> {
 /// Get all network interfaces.
 ///
 /// `only_up` controls whether only up interfaces are returned.
+#[allow(non_upper_case_globals)]
 pub fn get_interfaces(only_up: bool) -> std::io::Result<Vec<Interface>> {
     unsafe {
         let buffer = get_adapter_addresses()?;
@@ -103,24 +114,64 @@ pub fn get_interfaces(only_up: bool) -> std::io::Result<Vec<Interface>> {
                 let mut current = a.FirstUnicastAddress;
                 while !current.is_null() {
                     let addr = &*current;
-                    match (*addr.Address.lpSockaddr).sa_family as i32 {
+                    let ip = match (*addr.Address.lpSockaddr).sa_family as i32 {
                         AF_INET => {
                             let sin = *(addr.Address.lpSockaddr as *const SOCKADDR_IN);
-                            let ip = IpAddr::V4(Ipv4Addr::from(u32::from_be(
+                            Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
                                 *sin.sin_addr.S_un.S_addr(),
-                            )));
-                            if let Ok(ip) = IpNetwork::new(ip, addr.OnLinkPrefixLength) {
-                                nif.ips.push(ip);
-                            }
+                            ))))
                         }
                         AF_INET6 => {
                             let sin6 = *(addr.Address.lpSockaddr as *const SOCKADDR_IN6_LH);
-                            let ip = IpAddr::V6(Ipv6Addr::from(*sin6.sin6_addr.u.Byte()));
-                            if let Ok(ip) = IpNetwork::new(ip, addr.OnLinkPrefixLength) {
-                                nif.ips.push(ip);
-                            }
+                            Some(IpAddr::V6(Ipv6Addr::from(*sin6.sin6_addr.u.Byte())))
                         }
-                        _ => (),
+                        _ => None,
+                    };
+
+                    if let Some(ip) = ip {
+                        if let Ok(net) = IpNetwork::new(ip, addr.OnLinkPrefixLength) {
+                            let mut flags = AddrFlags::empty();
+                            let dad_state = match addr.DadState {
+                                IpDadStatePreferred => {
+                                    flags.insert(AddrFlags::PREFERRED);
+                                    DadState::Preferred
+                                }
+                                IpDadStateDeprecated => {
+                                    flags.insert(AddrFlags::DEPRECATED);
+                                    DadState::Deprecated
+                                }
+                                IpDadStateTentative => {
+                                    flags.insert(AddrFlags::TENTATIVE);
+                                    DadState::Tentative
+                                }
+                                IpDadStateDuplicate => {
+                                    flags.insert(AddrFlags::DUPLICATE);
+                                    DadState::Duplicate
+                                }
+                                _ => DadState::Unknown,
+                            };
+
+                            // If PreferredLifetime is 0 and ValidLifetime > 0, the address is deprecated
+                            if addr.PreferredLifetime == 0 && addr.ValidLifetime > 0 {
+                                flags.remove(AddrFlags::PREFERRED);
+                                flags.insert(AddrFlags::DEPRECATED);
+                            }
+
+                            match addr.SuffixOrigin {
+                                IpSuffixOriginRandom => flags.insert(AddrFlags::TEMPORARY),
+                                IpSuffixOriginManual => flags.insert(AddrFlags::PERMANENT),
+                                IpSuffixOriginDhcp => flags.insert(AddrFlags::DYNAMIC),
+                                _ => (),
+                            }
+
+                            nif.ips.push(IfAddr {
+                                addr: net,
+                                flags,
+                                dad_state,
+                                preferred_lifetime: Some(addr.PreferredLifetime),
+                                valid_lifetime: Some(addr.ValidLifetime),
+                            });
+                        }
                     }
 
                     current = addr.Next;
@@ -139,47 +190,10 @@ pub fn get_interfaces(only_up: bool) -> std::io::Result<Vec<Interface>> {
 /// Get all network interfaces' IP addresses.
 ///
 /// `only_up` controls whether only up interfaces' IP addresses are returned.
-pub fn get_ifaddrs(only_up: bool) -> std::io::Result<Vec<IpNetwork>> {
-    unsafe {
-        let buffer = get_adapter_addresses()?;
-
-        let mut res = Vec::new();
-        let mut adapter = buffer.as_ptr() as PIP_ADAPTER_ADDRESSES;
-        while !adapter.is_null() {
-            let a = *adapter;
-
-            if !only_up || a.OperStatus == IfOperStatusUp {
-                let mut current = a.FirstUnicastAddress;
-
-                while !current.is_null() {
-                    let addr = &*current;
-                    match (*addr.Address.lpSockaddr).sa_family as i32 {
-                        AF_INET => {
-                            let sin = *(addr.Address.lpSockaddr as *const SOCKADDR_IN);
-                            let ip = IpAddr::V4(Ipv4Addr::from(u32::from_be(
-                                *sin.sin_addr.S_un.S_addr(),
-                            )));
-                            if let Ok(addr) = IpNetwork::new(ip, addr.OnLinkPrefixLength) {
-                                res.push(addr);
-                            }
-                        }
-                        AF_INET6 => {
-                            let sin6 = *(addr.Address.lpSockaddr as *const SOCKADDR_IN6_LH);
-                            let ip = IpAddr::V6(Ipv6Addr::from(*sin6.sin6_addr.u.Byte()));
-                            if let Ok(addr) = IpNetwork::new(ip, addr.OnLinkPrefixLength) {
-                                res.push(addr);
-                            }
-                        }
-                        _ => (),
-                    }
-
-                    current = addr.Next;
-                }
-            }
-
-            adapter = a.Next;
-        }
-
-        Ok(res)
+pub fn get_ifaddrs(only_up: bool) -> std::io::Result<Vec<IfAddr>> {
+    let mut addrs = Vec::new();
+    for nif in get_interfaces(only_up)? {
+        addrs.extend(nif.ips);
     }
+    Ok(addrs)
 }

@@ -8,7 +8,7 @@ categories = ["network-programming", "os", "api-bindings"]
 documentation = "https://docs.rs/ifaddrsx"
 license = "MIT"
 readme = "README.md"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 
 [lib]
@@ -25,6 +25,7 @@ winapi = { version = "0.3", features = [
     "ifdef",
     "iphlpapi",
     "iptypes",
+    "nldef",
     "winerror",
     "ws2def",
     "ws2ipdef",

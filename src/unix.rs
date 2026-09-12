@@ -1,8 +1,173 @@
+// Copyright 2022-2026 Sprite Tong (<spritetong@gmail.com>)
+//
+// Licensed under the MIT License.
+// <https://github.com/spritetong/ifaddrsx>
+// SPDX-License-Identifier: MIT
+
 use ipnetwork::IpNetwork;
 use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use crate::{IfFlags, Interface};
+use crate::{AddrFlags, DadState, IfAddr, IfFlags, Interface};
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn parse_proc_net_if_inet6() -> std::collections::HashMap<(Ipv6Addr, u32), (AddrFlags, DadState)> {
+    let mut map = std::collections::HashMap::new();
+    let content = match std::fs::read_to_string("/proc/net/if_inet6") {
+        Ok(c) => c,
+        Err(_) => return map,
+    };
+
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        let hex_ip = match parts.next() {
+            Some(p) if p.len() == 32 => p,
+            _ => continue,
+        };
+        let if_idx_str = match parts.next() {
+            Some(p) => p,
+            _ => continue,
+        };
+        let _prefix_len = parts.next();
+        let _scope = parts.next();
+        let flags_str = match parts.next() {
+            Some(p) => p,
+            _ => continue,
+        };
+
+        let mut ip_bytes = [0u8; 16];
+        let mut valid = true;
+        for i in 0..16 {
+            if let Ok(b) = u8::from_str_radix(&hex_ip[i * 2..i * 2 + 2], 16) {
+                ip_bytes[i] = b;
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if !valid {
+            continue;
+        }
+        let ip = Ipv6Addr::from(ip_bytes);
+
+        let if_idx = match u32::from_str_radix(if_idx_str, 16) {
+            Ok(idx) => idx,
+            Err(_) => continue,
+        };
+
+        let raw_flags = u32::from_str_radix(flags_str, 16).unwrap_or_default();
+
+        let mut flags = AddrFlags::empty();
+        if (raw_flags & 0x01) != 0 {
+            flags.insert(AddrFlags::TEMPORARY);
+        }
+        if (raw_flags & 0x80) != 0 {
+            flags.insert(AddrFlags::PERMANENT);
+        }
+
+        let dad_state = if (raw_flags & 0x08) != 0 {
+            flags.insert(AddrFlags::DUPLICATE);
+            DadState::Duplicate
+        } else if (raw_flags & 0x40) != 0 {
+            flags.insert(AddrFlags::TENTATIVE);
+            DadState::Tentative
+        } else if (raw_flags & 0x20) != 0 {
+            flags.insert(AddrFlags::DEPRECATED);
+            DadState::Deprecated
+        } else {
+            flags.insert(AddrFlags::PREFERRED);
+            DadState::Preferred
+        };
+
+        map.insert((ip, if_idx), (flags, dad_state));
+    }
+
+    map
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "watchos",
+    target_os = "tvos",
+    target_os = "visionos",
+    target_os = "freebsd"
+))]
+struct BsdIpv6Socket {
+    fd: libc::c_int,
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "watchos",
+    target_os = "tvos",
+    target_os = "visionos",
+    target_os = "freebsd"
+))]
+impl BsdIpv6Socket {
+    fn new() -> Self {
+        let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_DGRAM, 0) };
+        Self { fd }
+    }
+
+    unsafe fn query_flags(
+        &self,
+        ifa_name: *const libc::c_char,
+        sin6: &libc::sockaddr_in6,
+    ) -> (AddrFlags, DadState) {
+        if self.fd < 0 || ifa_name.is_null() {
+            return (AddrFlags::PREFERRED, DadState::Preferred);
+        }
+
+        let mut req: libc::in6_ifreq = std::mem::zeroed();
+        libc::strncpy(req.ifr_name.as_mut_ptr(), ifa_name, libc::IFNAMSIZ - 1);
+        req.ifr_ifru.ifru_addr = *sin6;
+
+        if libc::ioctl(self.fd, libc::SIOCGIFAFLAG_IN6, &mut req) != 0 {
+            return (AddrFlags::PREFERRED, DadState::Preferred);
+        }
+
+        let raw_flags = req.ifr_ifru.ifru_flags6;
+
+        let mut flags = AddrFlags::empty();
+        if (raw_flags & libc::IN6_IFF_TEMPORARY) != 0 {
+            flags.insert(AddrFlags::TEMPORARY);
+        }
+
+        let dad_state = if (raw_flags & libc::IN6_IFF_DUPLICATED) != 0 {
+            flags.insert(AddrFlags::DUPLICATE);
+            DadState::Duplicate
+        } else if (raw_flags & libc::IN6_IFF_TENTATIVE) != 0 {
+            flags.insert(AddrFlags::TENTATIVE);
+            DadState::Tentative
+        } else if (raw_flags & libc::IN6_IFF_DEPRECATED) != 0 {
+            flags.insert(AddrFlags::DEPRECATED);
+            DadState::Deprecated
+        } else {
+            flags.insert(AddrFlags::PREFERRED);
+            DadState::Preferred
+        };
+
+        (flags, dad_state)
+    }
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "watchos",
+    target_os = "tvos",
+    target_os = "visionos",
+    target_os = "freebsd"
+))]
+impl Drop for BsdIpv6Socket {
+    fn drop(&mut self) {
+        if self.fd >= 0 {
+            unsafe { libc::close(self.fd) };
+        }
+    }
+}
 
 struct IfaddrsGuard(*mut libc::ifaddrs);
 
@@ -255,6 +420,19 @@ pub fn get_interfaces(only_up: bool) -> std::io::Result<Vec<Interface>> {
         &mut interfaces[pos]
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let proc_inet6_map = parse_proc_net_if_inet6();
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "watchos",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "freebsd"
+    ))]
+    let bsd_sock = BsdIpv6Socket::new();
+
     let mut curr = ifaddrs_ptr;
     while !curr.is_null() {
         let ifa = unsafe { &*curr };
@@ -284,7 +462,7 @@ pub fn get_interfaces(only_up: bool) -> std::io::Result<Vec<Interface>> {
             let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
             let netmask = unsafe { extract_ipv4_netmask(ifa.ifa_netmask) };
             if let Ok(net) = IpNetwork::with_netmask(IpAddr::V4(ip), IpAddr::V4(netmask)) {
-                nif.ips.push(net);
+                nif.ips.push(IfAddr::new(net));
             }
         } else if family == libc::AF_INET6 {
             nif.flags.insert(IfFlags::IPV6);
@@ -292,7 +470,49 @@ pub fn get_interfaces(only_up: bool) -> std::io::Result<Vec<Interface>> {
             let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
             let netmask = unsafe { extract_ipv6_netmask(ifa.ifa_netmask) };
             if let Ok(net) = IpNetwork::with_netmask(IpAddr::V6(ip), IpAddr::V6(netmask)) {
-                nif.ips.push(net);
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                let (flags, dad_state) =
+                    if let Some(&(f, s)) = proc_inet6_map.get(&(ip, nif.index as u32)) {
+                        (f, s)
+                    } else if let Some(&(f, s)) = proc_inet6_map
+                        .iter()
+                        .find(|((addr, _), _)| addr == &ip)
+                        .map(|(_, v)| v)
+                    {
+                        (f, s)
+                    } else {
+                        (AddrFlags::PREFERRED, DadState::Preferred)
+                    };
+
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "watchos",
+                    target_os = "tvos",
+                    target_os = "visionos",
+                    target_os = "freebsd"
+                ))]
+                let (flags, dad_state) = unsafe { bsd_sock.query_flags(ifa.ifa_name, sin6) };
+
+                #[cfg(not(any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "watchos",
+                    target_os = "tvos",
+                    target_os = "visionos",
+                    target_os = "freebsd"
+                )))]
+                let (flags, dad_state) = (AddrFlags::PREFERRED, DadState::Preferred);
+
+                nif.ips.push(IfAddr {
+                    addr: net,
+                    flags,
+                    dad_state,
+                    preferred_lifetime: None,
+                    valid_lifetime: None,
+                });
             }
         } else if let Some(mac) = unsafe { extract_mac_addr(ifa.ifa_addr) } {
             if nif.mac_addr.is_none() {
@@ -315,7 +535,7 @@ pub fn get_interfaces(only_up: bool) -> std::io::Result<Vec<Interface>> {
 /// Get all network interfaces' IP addresses.
 ///
 /// `only_up` controls whether only up interfaces' IP addresses are returned.
-pub fn get_ifaddrs(only_up: bool) -> std::io::Result<Vec<IpNetwork>> {
+pub fn get_ifaddrs(only_up: bool) -> std::io::Result<Vec<IfAddr>> {
     let mut addrs = vec![];
     for nif in get_interfaces(only_up)? {
         addrs.extend(nif.ips);

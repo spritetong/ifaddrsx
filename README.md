@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/ifaddrsx/badge.svg)](https://docs.rs/ifaddrsx)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
-A lightweight, fast, and cross-platform Rust library to retrieve network interfaces, IP addresses (with accurate subnet masks), interface flags, and MAC addresses.
+A lightweight, fast, and cross-platform Rust library to retrieve network interfaces, IP addresses (with accurate subnet masks), address lifecycle flags (Preferred / Deprecated / Temporary), interface flags, and MAC addresses.
 
 Works natively on **Windows**, **Linux**, **macOS**, **iOS**, **Android**, and **\*BSD** without heavy external dependencies.
 
@@ -13,6 +13,7 @@ Works natively on **Windows**, **Linux**, **macOS**, **iOS**, **Android**, and *
 ## Highlights
 
 - **Cross-Platform**: First-class support for Windows, Linux, macOS, iOS, Android (API 24+), FreeBSD, OpenBSD, and NetBSD.
+- **IP Lifecycle & Flags**: Complete detection of IPv6 `Deprecated` addresses (preventing stale address selection during SLAAC prefix rotation), RFC 4941 temporary/privacy addresses, DAD states (Tentative, Duplicate), and remaining lifetimes.
 - **Accurate Subnet Masks**: Robust netmask parser that handles BSD/macOS kernel quirks (truncated `sa_len` and uninitialized `sa_family`), avoiding silent `/32` or `/128` fallbacks.
 - **Hardware MAC Address**: Automatically extracts physical MAC addresses via `AF_PACKET` on Linux/Android and `AF_LINK` on macOS/iOS/BSD.
 - **Interface Classification**: Rich flags for `UP`, `BROADCAST`, `MULTICAST`, `LOOPBACK`, `PPP`, `TUN`, `TAP`, `IPV4`, and `IPV6`.
@@ -23,13 +24,13 @@ Works natively on **Windows**, **Linux**, **macOS**, **iOS**, **Android**, and *
 
 ## Platform Support
 
-| Platform | Underlying Mechanism | MAC Address | Netmask Accuracy |
-| --- | --- | --- | --- |
-| **Windows** (7+, Server 2008+) | `GetAdaptersAddresses` (`iphlpapi`) | Yes | Full (via prefix length) |
-| **Linux** (glibc & musl) | `getifaddrs` + `AF_PACKET` (`sockaddr_ll`) | Yes | Full |
-| **macOS** & **iOS** | `getifaddrs` + `AF_LINK` (`sockaddr_dl`) | Yes | Full (handles XNU truncation) |
-| **Android** (API 24+) | Bionic `getifaddrs` + `AF_PACKET` | Yes | Full |
-| **FreeBSD / OpenBSD / NetBSD** | `getifaddrs` + `AF_LINK` (`sockaddr_dl`) | Yes | Full |
+| Platform | Underlying Mechanism | MAC Address | Netmask Accuracy | IP Flags & Deprecated State |
+| --- | --- | --- | --- | --- |
+| **Windows** (7+, Server 2008+) | `GetAdaptersAddresses` (`iphlpapi`) | Yes | Full (via prefix length) | Yes (`DadState`, lifetimes, `SuffixOrigin`) |
+| **Linux** (glibc & musl) | `getifaddrs` + `AF_PACKET` (`sockaddr_ll`) | Yes | Full | Yes (`/proc/net/if_inet6` flags & DAD) |
+| **macOS** & **iOS** | `getifaddrs` + `AF_LINK` (`sockaddr_dl`) | Yes | Full (handles XNU truncation) | Yes (`SIOCGIFAFLAG_IN6`) |
+| **Android** (API 24+) | Bionic `getifaddrs` + `AF_PACKET` | Yes | Full | Yes (`/proc/net/if_inet6` with graceful fallback) |
+| **FreeBSD / OpenBSD / NetBSD** | `getifaddrs` + `AF_LINK` (`sockaddr_dl`) | Yes | Full | Yes (`SIOCGIFAFLAG_IN6` on FreeBSD) |
 
 ---
 
@@ -39,7 +40,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-ifaddrsx = "0.4"
+ifaddrsx = "0.5"
 ```
 
 Or via `cargo`:
@@ -86,7 +87,36 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-### 2. Filter Global Public vs. Link-Local IPv6
+### 2. Prefix-Rotation Safe IPv6 Selection (Skip Deprecated Addresses)
+
+When ISPs rotate IPv6 prefixes or SLAAC privacy addresses expire, old addresses become `Deprecated`. Use `preferred_global_ipv6_addrs()` to select only valid outgoing addresses:
+
+```rust
+use ifaddrsx::get_interfaces;
+
+fn main() -> std::io::Result<()> {
+    for iface in get_interfaces(true)? {
+        // Automatically skips deprecated, tentative, and duplicate IPv6 addresses:
+        for ip in iface.preferred_global_ipv6_addrs() {
+            println!("Interface {} active GUA IPv6: {}", iface.name, ip);
+        }
+
+        // Or inspect individual address status:
+        for addr in &iface.ips {
+            println!(
+                "  IP: {}, Preferred: {}, Deprecated: {}, Temporary: {}",
+                addr.ip(),
+                addr.is_preferred(),
+                addr.is_deprecated(),
+                addr.is_temporary()
+            );
+        }
+    }
+    Ok(())
+}
+```
+
+### 3. Filter Global Public vs. Link-Local IPv6
 
 ```rust
 use ifaddrsx::get_interfaces;
@@ -109,7 +139,7 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-### 3. Reconstruct MAC Address from IPv6 SLAAC Address
+### 4. Reconstruct MAC Address from IPv6 SLAAC Address
 
 According to RFC 4291, standard SLAAC generates an Interface Identifier from the MAC address. You can verify and extract the original MAC:
 
@@ -137,7 +167,7 @@ fn main() {
 }
 ```
 
-### 4. Flat List of All IP Networks
+### 5. Flat List of All IP Addresses
 
 If you only need the IP addresses:
 
@@ -163,17 +193,17 @@ fn main() -> std::io::Result<()> {
 | Function | Signature | Description |
 | --- | --- | --- |
 | `get_interfaces` | `(only_up: bool) -> io::Result<Vec<Interface>>` | Retrieve all network interfaces with full metadata. |
-| `get_ifaddrs` | `(only_up: bool) -> io::Result<Vec<IpNetwork>>` | Retrieve a flat list of all assigned IP networks. |
+| `get_ifaddrs` | `(only_up: bool) -> io::Result<Vec<IfAddr>>` | Retrieve a flat list of all assigned IP addresses. |
 
 ### `Interface` Struct & Methods
 
-```rust
+```rust,ignore
 pub struct Interface {
     pub name: String,
     pub index: usize,
     pub ipv6_index: usize,
     pub flags: IfFlags,
-    pub ips: Vec<IpNetwork>,
+    pub ips: Vec<IfAddr>,
     pub mac_addr: Option<[u8; 6]>,
     // ...
 }
@@ -184,10 +214,30 @@ pub struct Interface {
 - `is_loopback(&self) -> bool`: Checks if this is a loopback interface (`IfFlags::LOOPBACK`).
 - `ipv4_addrs(&self) -> impl Iterator<Item = Ipv4Addr>`: Iterator over assigned IPv4 addresses.
 - `ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over assigned IPv6 addresses.
+- `preferred_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over preferred IPv6 addresses (excluding deprecated, tentative, and duplicate).
 - `global_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over publicly routable IPv6 addresses (`2000::/3`).
+- `preferred_global_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over preferred global IPv6 addresses (filtering out deprecated addresses).
 - `link_local_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over Link-Local IPv6 addresses (`fe80::/10`).
 - `temporary_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over likely temporary IPv6 addresses (RFC 4941 / RFC 8981).
+- `active_temporary_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr>`: Iterator over active preferred temporary IPv6 addresses.
 - `cgnat_ipv4_addrs(&self) -> impl Iterator<Item = Ipv4Addr>`: Iterator over Carrier-Grade NAT IPv4 addresses (`100.64.0.0/10`, RFC 6598).
+
+### `IfAddr` Struct & Address Flags
+
+```rust,ignore
+pub struct IfAddr {
+    pub addr: IpNetwork,
+    pub flags: AddrFlags,
+    pub dad_state: DadState,
+    pub preferred_lifetime: Option<u32>,
+    pub valid_lifetime: Option<u32>,
+}
+```
+
+- Implements `Deref<Target = IpNetwork>` and `DerefMut<Target = IpNetwork>`, so `addr.ip()`, `addr.prefix()`, etc., can be called directly.
+- `is_preferred(&self) -> bool`: Returns `true` if the address is preferred for outgoing traffic.
+- `is_deprecated(&self) -> bool`: Returns `true` if the address is deprecated (valid lifetime > 0, preferred lifetime == 0).
+- `is_temporary(&self) -> bool`: Returns `true` if the address is an RFC 4941 privacy temporary address.
 
 ### `IfFlags` Bitflags
 
@@ -230,7 +280,7 @@ use ifaddrsx::{Ipv4AddrExt, Ipv6AddrExt};
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+This project is licensed under the [MIT License](https://opensource.org/licenses/MIT).
 
 ## Contributing
 

@@ -1,3 +1,13 @@
+// Copyright 2022-2026 Sprite Tong (<spritetong@gmail.com>)
+//
+// Licensed under the MIT License.
+// <https://github.com/spritetong/ifaddrsx>
+// SPDX-License-Identifier: MIT
+
+#![doc = include_str!("../README.md")]
+
+mod ipaddr;
+
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod platform;
@@ -6,174 +16,11 @@ mod platform;
 #[path = "unix.rs"]
 mod platform;
 
+pub use crate::ipaddr::{Ipv4AddrExt, Ipv6AddrExt};
+pub use crate::platform::*;
 pub use ipnetwork::IpNetwork;
-pub use platform::*;
 pub use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
-/// Extension trait providing utility methods for [`Ipv4Addr`].
-pub trait Ipv4AddrExt {
-    /// Checks if this IPv4 address is in the Shared Address Space for Carrier-Grade NAT
-    /// (CGNAT, `100.64.0.0/10`, RFC 6598).
-    fn is_cgnat(&self) -> bool;
-
-    /// Synthesizes a 6to4 transition address (`2002::/16`, RFC 3056) from this IPv4 address.
-    fn to_6to4_ipv6(&self) -> Ipv6Addr;
-}
-
-impl Ipv4AddrExt for Ipv4Addr {
-    #[inline]
-    fn is_cgnat(&self) -> bool {
-        let octets = self.octets();
-        octets[0] == 100 && (octets[1] >= 64 && octets[1] <= 127)
-    }
-
-    #[inline]
-    fn to_6to4_ipv6(&self) -> Ipv6Addr {
-        let octets = self.octets();
-        Ipv6Addr::new(
-            0x2002,
-            u16::from_be_bytes([octets[0], octets[1]]),
-            u16::from_be_bytes([octets[2], octets[3]]),
-            0,
-            0,
-            0,
-            0,
-            0,
-        )
-    }
-}
-
-/// Extension trait providing utility methods for [`Ipv6Addr`].
-pub trait Ipv6AddrExt {
-    /// Checks if this IPv6 address matches the standard IEEE Modified EUI-64 SLAAC format (RFC 4291).
-    fn is_eui64_slaac(&self) -> bool;
-
-    /// Extracts the 48-bit MAC address from an IEEE Modified EUI-64 SLAAC IPv6 address (RFC 4291).
-    fn mac_from_eui64_slaac(&self) -> Option<[u8; 6]>;
-
-    /// Synthesizes an EUI-64 SLAAC IPv6 address from a /64 prefix and a 48-bit MAC address.
-    fn from_mac_slaac(prefix_64: &Ipv6Addr, mac: &[u8; 6]) -> Ipv6Addr;
-
-    /// Returns whether this IPv6 address is likely a temporary address (RFC 4941 / RFC 8981).
-    fn is_rfc4941_temporary(&self) -> bool;
-
-    /// Checks if this IPv6 address is a Link-Local unicast address (`fe80::/10`, RFC 4291).
-    fn is_link_local_ipv6(&self) -> bool;
-
-    /// Checks if this IPv6 address is a Unique Local Address (ULA, `fc00::/7`, RFC 4193).
-    fn is_unique_local_ipv6(&self) -> bool;
-
-    /// Checks if this IPv6 address is a Global Unicast Address (GUA, `2000::/3`, RFC 3587 & RFC 4291).
-    fn is_global_unicast_ipv6(&self) -> bool;
-
-    /// Checks if this IPv6 address is a documentation address (`2001:db8::/32`, RFC 3849).
-    fn is_documentation_ipv6(&self) -> bool;
-
-    /// Checks if this IPv6 address is a 6to4 transition address (`2002::/16`, RFC 3056),
-    /// and extracts the embedded IPv4 address.
-    fn to_6to4_ipv4(&self) -> Option<Ipv4Addr>;
-
-    /// Checks if this IPv6 address is a Teredo transition address (`2001:0::/32`, RFC 4380),
-    /// and extracts the mapped client external IPv4 address and UDP port.
-    fn teredo_client_info(&self) -> Option<(Ipv4Addr, u16)>;
-}
-
-impl Ipv6AddrExt for Ipv6Addr {
-    #[inline]
-    fn is_eui64_slaac(&self) -> bool {
-        let octets = self.octets();
-        octets[11] == 0xff && octets[12] == 0xfe
-    }
-
-    #[inline]
-    fn mac_from_eui64_slaac(&self) -> Option<[u8; 6]> {
-        if !self.is_eui64_slaac() {
-            return None;
-        }
-        let octets = self.octets();
-        Some([
-            octets[8] ^ 0x02,
-            octets[9],
-            octets[10],
-            octets[13],
-            octets[14],
-            octets[15],
-        ])
-    }
-
-    #[inline]
-    fn from_mac_slaac(prefix_64: &Ipv6Addr, mac: &[u8; 6]) -> Ipv6Addr {
-        let p = prefix_64.octets();
-        Ipv6Addr::new(
-            u16::from_be_bytes([p[0], p[1]]),
-            u16::from_be_bytes([p[2], p[3]]),
-            u16::from_be_bytes([p[4], p[5]]),
-            u16::from_be_bytes([p[6], p[7]]),
-            u16::from_be_bytes([mac[0] ^ 0x02, mac[1]]),
-            u16::from_be_bytes([mac[2], 0xff]),
-            u16::from_be_bytes([0xfe, mac[3]]),
-            u16::from_be_bytes([mac[4], mac[5]]),
-        )
-    }
-
-    #[inline]
-    fn is_rfc4941_temporary(&self) -> bool {
-        let octets = self.octets();
-        let u_bit_is_zero = (octets[8] & 0x02) == 0;
-        let is_eui64 = octets[11] == 0xff && octets[12] == 0xfe;
-        let is_low_suffix = octets[8..14] == [0, 0, 0, 0, 0, 0];
-
-        u_bit_is_zero && !is_eui64 && !is_low_suffix
-    }
-
-    #[inline]
-    fn is_link_local_ipv6(&self) -> bool {
-        (self.segments()[0] & 0xffc0) == 0xfe80
-    }
-
-    #[inline]
-    fn is_unique_local_ipv6(&self) -> bool {
-        (self.segments()[0] & 0xfe00) == 0xfc00
-    }
-
-    #[inline]
-    fn is_global_unicast_ipv6(&self) -> bool {
-        (self.segments()[0] & 0xe000) == 0x2000
-    }
-
-    #[inline]
-    fn is_documentation_ipv6(&self) -> bool {
-        let seg = self.segments();
-        seg[0] == 0x2001 && seg[1] == 0x0db8
-    }
-
-    #[inline]
-    fn to_6to4_ipv4(&self) -> Option<Ipv4Addr> {
-        let octets = self.octets();
-        if octets[0] == 0x20 && octets[1] == 0x02 {
-            Some(Ipv4Addr::new(octets[2], octets[3], octets[4], octets[5]))
-        } else {
-            None
-        }
-    }
-
-    #[inline]
-    fn teredo_client_info(&self) -> Option<(Ipv4Addr, u16)> {
-        let octets = self.octets();
-        if octets[0] == 0x20 && octets[1] == 0x01 && octets[2] == 0x00 && octets[3] == 0x00 {
-            let port = u16::from_be_bytes([octets[10], octets[11]]) ^ 0xffff;
-            let ipv4 = Ipv4Addr::new(
-                octets[12] ^ 0xff,
-                octets[13] ^ 0xff,
-                octets[14] ^ 0xff,
-                octets[15] ^ 0xff,
-            );
-            Some((ipv4, port))
-        } else {
-            None
-        }
-    }
-}
+use std::ops::{Deref, DerefMut};
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -199,6 +46,126 @@ bitflags::bitflags! {
     }
 }
 
+bitflags::bitflags! {
+    /// Address-specific status and configuration flags.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct AddrFlags: u32 {
+        /// Address is preferred and can be used for outgoing connections.
+        const PREFERRED     = 1 << 0;
+        /// Address is deprecated (valid lifetime > 0, but preferred lifetime == 0).
+        const DEPRECATED    = 1 << 1;
+        /// RFC 4941 / RFC 8981 temporary privacy address.
+        const TEMPORARY     = 1 << 2;
+        /// Static / permanent configured address.
+        const PERMANENT     = 1 << 3;
+        /// Duplicate Address Detection in progress (Tentative).
+        const TENTATIVE     = 1 << 4;
+        /// Duplicate address detected (DAD failed).
+        const DUPLICATE     = 1 << 5;
+        /// Dynamic allocation (SLAAC / DHCP).
+        const DYNAMIC       = 1 << 6;
+    }
+}
+
+/// Duplicate Address Detection (DAD) state of an IP address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum DadState {
+    #[default]
+    Unknown,
+    Preferred,
+    Deprecated,
+    Tentative,
+    Duplicate,
+}
+
+/// Network IP address of an interface with system-level status and flags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IfAddr {
+    /// The underlying IP network address (IP and prefix length).
+    pub addr: IpNetwork,
+    /// Address-specific state flags.
+    pub flags: AddrFlags,
+    /// Duplicate Address Detection (DAD) state.
+    pub dad_state: DadState,
+    /// Preferred lifetime remaining in seconds, if available.
+    pub preferred_lifetime: Option<u32>,
+    /// Valid lifetime remaining in seconds, if available.
+    pub valid_lifetime: Option<u32>,
+}
+
+impl IfAddr {
+    /// Create a new `IfAddr` with default preferred flags and unknown lifetime.
+    pub fn new(addr: IpNetwork) -> Self {
+        Self {
+            addr,
+            flags: AddrFlags::PREFERRED,
+            dad_state: DadState::Preferred,
+            preferred_lifetime: None,
+            valid_lifetime: None,
+        }
+    }
+
+    /// Check if this address is preferred (active, not deprecated, not tentative/duplicate).
+    #[inline]
+    pub fn is_preferred(&self) -> bool {
+        self.flags.contains(AddrFlags::PREFERRED)
+            && !self.flags.contains(AddrFlags::DEPRECATED)
+            && self.dad_state != DadState::Deprecated
+            && self.preferred_lifetime.is_none_or(|lft| lft > 0)
+    }
+
+    /// Check if this address is deprecated (valid lifetime remaining, but preferred lifetime == 0).
+    #[inline]
+    pub fn is_deprecated(&self) -> bool {
+        self.flags.contains(AddrFlags::DEPRECATED)
+            || self.dad_state == DadState::Deprecated
+            || self.preferred_lifetime == Some(0)
+    }
+
+    /// Check if this address is a temporary / privacy address.
+    #[inline]
+    pub fn is_temporary(&self) -> bool {
+        self.flags.contains(AddrFlags::TEMPORARY)
+    }
+}
+
+impl From<IpNetwork> for IfAddr {
+    fn from(addr: IpNetwork) -> Self {
+        Self::new(addr)
+    }
+}
+
+impl Deref for IfAddr {
+    type Target = IpNetwork;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.addr
+    }
+}
+
+impl DerefMut for IfAddr {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.addr
+    }
+}
+
+impl std::fmt::Display for IfAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.addr)
+    }
+}
+
+impl std::str::FromStr for IfAddr {
+    type Err = ipnetwork::IpNetworkError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let net: IpNetwork = s.parse()?;
+        Ok(Self::new(net))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Interface {
     /// The name of the interface.
@@ -212,7 +179,7 @@ pub struct Interface {
     /// The interface flags.
     pub flags: IfFlags,
     /// The network IP address of the interface.
-    pub ips: Vec<IpNetwork>,
+    pub ips: Vec<IfAddr>,
     /// The MAC address.
     pub mac_addr: Option<[u8; 6]>,
 }
@@ -251,9 +218,24 @@ impl Interface {
         })
     }
 
+    /// Returns an iterator over all preferred IPv6 addresses (excluding deprecated, tentative, and duplicate).
+    pub fn preferred_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
+        self.ips.iter().filter_map(|addr| match addr.ip() {
+            IpAddr::V6(v6) if addr.is_preferred() => Some(v6),
+            _ => None,
+        })
+    }
+
     /// Returns an iterator over all global routable IPv6 addresses (`2000::/3`).
     pub fn global_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
         self.ipv6_addrs().filter(|ip| ip.is_global_unicast_ipv6())
+    }
+
+    /// Returns an iterator over all preferred global routable IPv6 addresses (`2000::/3`),
+    /// filtering out deprecated addresses.
+    pub fn preferred_global_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
+        self.preferred_ipv6_addrs()
+            .filter(|ip| ip.is_global_unicast_ipv6())
     }
 
     /// Returns an iterator over all Link-Local IPv6 addresses (`fe80::/10`).
@@ -268,7 +250,18 @@ impl Interface {
 
     /// Returns an iterator over all likely temporary IPv6 addresses (RFC 4941 / RFC 8981).
     pub fn temporary_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
-        self.ipv6_addrs().filter(|ip| ip.is_rfc4941_temporary())
+        self.ips.iter().filter_map(|addr| match addr.ip() {
+            IpAddr::V6(v6) if addr.is_temporary() || v6.is_rfc4941_temporary() => Some(v6),
+            _ => None,
+        })
+    }
+
+    /// Returns an iterator over all active, preferred temporary IPv6 addresses.
+    pub fn active_temporary_ipv6_addrs(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
+        self.ips.iter().filter_map(|addr| match addr.ip() {
+            IpAddr::V6(v6) if addr.is_preferred() && addr.is_temporary() => Some(v6),
+            _ => None,
+        })
     }
 }
 
@@ -442,5 +435,98 @@ mod tests {
         assert!(!v6.is_global_unicast_ipv6());
         assert!(!v6.is_unique_local_ipv6());
         assert!(!v6.is_rfc4941_temporary());
+    }
+
+    #[test]
+    fn test_ifaddr_flags_and_states() {
+        let net: IpNetwork = "2400:3200::1/64".parse().unwrap();
+        let mut addr = IfAddr::new(net);
+
+        // Default is preferred
+        assert!(addr.is_preferred());
+        assert!(!addr.is_deprecated());
+        assert_eq!(addr.ip(), "2400:3200::1".parse::<IpAddr>().unwrap());
+        assert_eq!(addr.prefix(), 64);
+
+        // Mark as deprecated via flags
+        addr.flags.insert(AddrFlags::DEPRECATED);
+        addr.flags.remove(AddrFlags::PREFERRED);
+        assert!(!addr.is_preferred());
+        assert!(addr.is_deprecated());
+
+        // Deprecated via preferred_lifetime == 0
+        let mut addr2 = IfAddr::new(net);
+        addr2.preferred_lifetime = Some(0);
+        addr2.valid_lifetime = Some(3600);
+        assert!(!addr2.is_preferred());
+        assert!(addr2.is_deprecated());
+
+        // Deprecated via DadState
+        let mut addr3 = IfAddr::new(net);
+        addr3.dad_state = DadState::Deprecated;
+        assert!(!addr3.is_preferred());
+        assert!(addr3.is_deprecated());
+
+        // Temporary flag
+        let mut addr_temp = IfAddr::new(net);
+        addr_temp.flags.insert(AddrFlags::TEMPORARY);
+        assert!(addr_temp.is_temporary());
+    }
+
+    #[test]
+    fn test_preferred_and_deprecated_filtering() {
+        let mut iface = Interface::default();
+
+        // 1. Active GUA address (preferred)
+        let mut active_gua = IfAddr::new("2400:3200::1/64".parse().unwrap());
+        active_gua.flags = AddrFlags::PREFERRED;
+        active_gua.dad_state = DadState::Preferred;
+        active_gua.preferred_lifetime = Some(3600);
+        active_gua.valid_lifetime = Some(7200);
+        iface.ips.push(active_gua);
+
+        // 2. Deprecated old GUA address (still on interface!)
+        let mut deprecated_gua = IfAddr::new("2400:3200::dead:1/64".parse().unwrap());
+        deprecated_gua.flags = AddrFlags::DEPRECATED;
+        deprecated_gua.dad_state = DadState::Deprecated;
+        deprecated_gua.preferred_lifetime = Some(0);
+        deprecated_gua.valid_lifetime = Some(1800);
+        iface.ips.push(deprecated_gua);
+
+        // 3. Active Temporary GUA address (RFC 4941)
+        let mut temp_gua = IfAddr::new("2400:3200::1034:5678:9abc:def0/64".parse().unwrap());
+        temp_gua.flags = AddrFlags::PREFERRED | AddrFlags::TEMPORARY;
+        temp_gua.dad_state = DadState::Preferred;
+        temp_gua.preferred_lifetime = Some(1800);
+        temp_gua.valid_lifetime = Some(3600);
+        iface.ips.push(temp_gua);
+
+        // 4. Link-Local address
+        let link_local = IfAddr::new("fe80::1/64".parse().unwrap());
+        iface.ips.push(link_local);
+
+        // All global addresses include the deprecated one
+        let all_globals: Vec<_> = iface.global_ipv6_addrs().collect();
+        assert_eq!(all_globals.len(), 3);
+
+        // Preferred global addresses EXCLUDE the deprecated one!
+        let preferred_globals: Vec<_> = iface.preferred_global_ipv6_addrs().collect();
+        assert_eq!(preferred_globals.len(), 2);
+        assert!(preferred_globals.contains(&"2400:3200::1".parse::<Ipv6Addr>().unwrap()));
+        assert!(preferred_globals.contains(
+            &"2400:3200::1034:5678:9abc:def0"
+                .parse::<Ipv6Addr>()
+                .unwrap()
+        ));
+        assert!(!preferred_globals.contains(&"2400:3200::dead:1".parse::<Ipv6Addr>().unwrap()));
+
+        // Active temporary IPv6 addresses
+        let active_temps: Vec<_> = iface.active_temporary_ipv6_addrs().collect();
+        assert_eq!(
+            active_temps,
+            vec!["2400:3200::1034:5678:9abc:def0"
+                .parse::<Ipv6Addr>()
+                .unwrap()]
+        );
     }
 }
