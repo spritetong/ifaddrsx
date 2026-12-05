@@ -527,6 +527,7 @@ pub fn get_interfaces(only_up: bool) -> std::io::Result<Vec<Interface>> {
         } else {
             nif.flags.remove(IfFlags::TUN);
         }
+        nif.sort_ips();
     }
 
     Ok(interfaces)

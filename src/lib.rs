@@ -263,6 +263,24 @@ impl Interface {
             _ => None,
         })
     }
+
+    /// Sort interface IP addresses in place so the freshest, most preferred,
+    /// and non-temporary addresses appear first.
+    ///
+    /// Ordering priority (descending):
+    /// 1. Preferred status (`is_preferred()`)
+    /// 2. Remaining `preferred_lifetime`
+    /// 3. Remaining `valid_lifetime`
+    /// 4. Non-temporary (`!is_temporary()`) before temporary
+    pub fn sort_ips(&mut self) {
+        self.ips.sort_by(|a, b| {
+            b.is_preferred()
+                .cmp(&a.is_preferred())
+                .then_with(|| b.preferred_lifetime.cmp(&a.preferred_lifetime))
+                .then_with(|| b.valid_lifetime.cmp(&a.valid_lifetime))
+                .then_with(|| a.is_temporary().cmp(&b.is_temporary()))
+        });
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -527,6 +545,65 @@ mod tests {
             vec!["2400:3200::1034:5678:9abc:def0"
                 .parse::<Ipv6Addr>()
                 .unwrap()]
+        );
+    }
+
+    #[test]
+    fn test_sort_ips_by_status_lifetime_and_stability() {
+        let mut iface = Interface::default();
+
+        let mut old_link =
+            IfAddr::new("2409:8a20:893:9410:e1b2:bae0:b7e2:8f99/64".parse().unwrap());
+        old_link.flags = AddrFlags::PREFERRED;
+        old_link.dad_state = DadState::Preferred;
+        old_link.preferred_lifetime = Some(2052);
+        old_link.valid_lifetime = Some(4752);
+
+        let mut old_temp = IfAddr::new("2409:8a20:893:9410:b81c:f53d:5993:d3d/64".parse().unwrap());
+        old_temp.flags = AddrFlags::PREFERRED | AddrFlags::TEMPORARY;
+        old_temp.dad_state = DadState::Preferred;
+        old_temp.preferred_lifetime = Some(2052);
+        old_temp.valid_lifetime = Some(4752);
+
+        let mut new_temp = IfAddr::new("2409:8a20:890:35d0:b81c:f53d:5993:d3d/64".parse().unwrap());
+        new_temp.flags = AddrFlags::PREFERRED | AddrFlags::TEMPORARY;
+        new_temp.dad_state = DadState::Preferred;
+        new_temp.preferred_lifetime = Some(2663);
+        new_temp.valid_lifetime = Some(5363);
+
+        let mut new_link = IfAddr::new("2409:8a20:890:35d0:d8c1:5a87:b53:6219/64".parse().unwrap());
+        new_link.flags = AddrFlags::PREFERRED;
+        new_link.dad_state = DadState::Preferred;
+        new_link.preferred_lifetime = Some(2663);
+        new_link.valid_lifetime = Some(5363);
+
+        let mut deprecated = IfAddr::new("2409:8a20:893:9410::dead/64".parse().unwrap());
+        deprecated.flags = AddrFlags::DEPRECATED;
+        deprecated.dad_state = DadState::Deprecated;
+        deprecated.preferred_lifetime = Some(0);
+        deprecated.valid_lifetime = Some(9999);
+
+        iface.ips = vec![deprecated, old_link, old_temp, new_temp, new_link];
+        iface.sort_ips();
+
+        let ordered: Vec<IpAddr> = iface.ips.iter().map(|a| a.ip()).collect();
+        assert_eq!(
+            ordered,
+            vec![
+                "2409:8a20:890:35d0:d8c1:5a87:b53:6219"
+                    .parse::<IpAddr>()
+                    .unwrap(),
+                "2409:8a20:890:35d0:b81c:f53d:5993:d3d"
+                    .parse::<IpAddr>()
+                    .unwrap(),
+                "2409:8a20:893:9410:e1b2:bae0:b7e2:8f99"
+                    .parse::<IpAddr>()
+                    .unwrap(),
+                "2409:8a20:893:9410:b81c:f53d:5993:d3d"
+                    .parse::<IpAddr>()
+                    .unwrap(),
+                "2409:8a20:893:9410::dead".parse::<IpAddr>().unwrap(),
+            ]
         );
     }
 }

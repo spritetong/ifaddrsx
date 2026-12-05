@@ -177,6 +177,7 @@ pub fn get_interfaces(only_up: bool) -> std::io::Result<Vec<Interface>> {
                     current = addr.Next;
                 }
 
+                nif.sort_ips();
                 res.push(nif);
             }
 
